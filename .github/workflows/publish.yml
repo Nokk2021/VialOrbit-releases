@@ -1,0 +1,83 @@
+name: Publish signed VialOrbit APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'release/VialOrbit.apk'
+      - 'release/release-notes.txt'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: vialorbit-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'Nokk2021/VialOrbit-releases' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Retrieve release files from this commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/release/VialOrbit.apk?ref=$GITHUB_SHA" > VialOrbit.apk
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/release/release-notes.txt?ref=$GITHUB_SHA" > release-notes.txt
+      - name: Verify signed release record and APK digest
+        id: validate
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > public-key.pem <<'PEM'
+          -----BEGIN PUBLIC KEY-----
+          MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxosY95e3phNhYf6fYhdY
+          E5gLaSzfAWOMTtia9+TnRmEVstsQPFT97juRezLXX3dmPNJHgfjGvK3497NNGN1D
+          gfxmWgzd726Xf3lMwrgoUy7BSiaYS/XaubyUDUoI5BfTjTYpD926xUeBMPEqtu05
+          TMHVVxB087KzLNY6gJaBEZUVaNpgcCm6l/4loFZpoUtpZ2+NZTsO/Zmpcb6RgBgt
+          4n6gISlseXTNp/f22w8yGIs45MLp70ayOtTpbPlfgWQC5r2O4PZhvbXJe590nUNI
+          tPrhS59ScrpdJmf/TsII3DW9PAt9TyAoGhDLmPLTzTWSpRcmIhfQwCJcStT+O6EF
+          NQIDAQAB
+          -----END PUBLIC KEY-----
+          PEM
+          python3 - <<'PYTHON'
+          import base64, json, hashlib, os, re, subprocess
+          from pathlib import Path
+          notes = Path('release-notes.txt')
+          apk = Path('VialOrbit.apk')
+          assert 0 < notes.stat().st_size <= 80000
+          assert 10000 <= apk.stat().st_size <= 50000000
+          text = notes.read_text(encoding='utf-8')
+          records = re.findall(r'^VIALORBIT-UPDATE-V1:([A-Za-z0-9+/=]+):([A-Za-z0-9+/=]+)\s*$', text, re.M)
+          assert len(records) == 1, 'Missing or ambiguous signed release record'
+          manifest, signature = [base64.b64decode(s, validate=True) for s in records[0]]
+          Path('manifest.bin').write_bytes(manifest)
+          Path('signature.bin').write_bytes(signature)
+          subprocess.run(['openssl','dgst','-sha256','-verify','public-key.pem','-signature','signature.bin','manifest.bin'], check=True)
+          m = json.loads(manifest)
+          assert m['schema'] == 1 and m['package'] == 'com.starpen.cosmic'
+          assert m['asset'] == 'VialOrbit.apk'
+          assert isinstance(m['versionCode'], int) and 0 < m['versionCode'] <= 2100000000
+          assert re.fullmatch(r'\d{1,4}\.\d{1,4}(?:\.\d{1,4})?', m['versionName'])
+          assert m['tag'] == 'v' + m['versionName']
+          assert m['size'] == apk.stat().st_size and m['sha256'] == hashlib.sha256(apk.read_bytes()).hexdigest()
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              f.write('tag=' + m['tag'] + '\n')
+          print('Verified', m['tag'], m['sha256'])
+          PYTHON
+      - name: Publish immutable version without overwriting existing releases
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.validate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists; refusing to overwrite."
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" VialOrbit.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "VialOrbit $RELEASE_TAG" --notes-file release-notes.txt --latest
