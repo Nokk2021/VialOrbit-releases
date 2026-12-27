@@ -6,6 +6,7 @@ on:
     paths:
       - 'release/VialOrbit.apk'
       - 'release/release-notes.txt'
+      - '.github/workflows/publish.yml'
   workflow_dispatch:
 
 permissions:
@@ -27,8 +28,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/release/VialOrbit.apk?ref=$GITHUB_SHA" > VialOrbit.apk
-          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/release/release-notes.txt?ref=$GITHUB_SHA" > release-notes.txt
+          git init -q source
+          git -C source fetch --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git -C source show "$GITHUB_SHA:release/VialOrbit.apk" > VialOrbit.apk
+          git -C source show "$GITHUB_SHA:release/release-notes.txt" > release-notes.txt
       - name: Verify signed release record and APK digest
         id: validate
         shell: bash
@@ -70,7 +73,7 @@ jobs:
               f.write('tag=' + m['tag'] + '\n')
           print('Verified', m['tag'], m['sha256'])
           PYTHON
-      - name: Publish immutable version without overwriting existing releases
+      - name: Publish signed version without overwriting existing releases
         shell: bash
         env:
           RELEASE_TAG: ${{ steps.validate.outputs.tag }}
